@@ -46,12 +46,13 @@ async function updateStudent(id, updates) {
   }).catch(() => {});
 }
 
-async function askGemini(promptText) {
+async function askGemini(promptText, useProModel = false) {
+  const model = useProModel ? 'gemini-2.5-flash' : 'gemini-2.5-flash-lite';
   for (let attempt = 1; attempt <= 10; attempt++) {
     const apiKey = getNextGeminiKey();
     try {
       const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent?key=${apiKey}`,
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -114,15 +115,19 @@ async function processStudent(browser, student) {
         continue;
       }
 
-      // ሰርተፍኬቱ ክፍት መሆኑን ማረጋገጥ
-      const certStatus = await page.evaluate(() => {
+      // ሰርተፍኬቱ ክፍት መሆኑን እና የተቆለፈበትን ምክንያት ማረጋገጥ
+      const certCheck = await page.evaluate(() => {
         const certAct = Array.from(document.querySelectorAll('li.activity')).find(a => a.innerHTML.includes('customcert'));
-        if (!certAct) return 'missing';
-        const locked = certAct.querySelector('.availabilityinfo, .isrestricted') || certAct.innerText.toLowerCase().includes('not available unless');
-        return locked ? 'locked' : 'unlocked';
+        if (!certAct) return { status: 'missing', reason: '' };
+        const info = certAct.querySelector('.availabilityinfo, .isrestricted');
+        const locked = info || certAct.innerText.toLowerCase().includes('not available unless');
+        return {
+          status: locked ? 'locked' : 'unlocked',
+          reason: info ? info.innerText.replace(/\s+/g, ' ').trim() : ''
+        };
       });
 
-      if (certStatus === 'unlocked') {
+      if (certCheck.status === 'unlocked') {
         await updateStudent(student.id, {
           status: 'completed',
           progress: '100%',
@@ -140,8 +145,8 @@ async function processStudent(browser, student) {
       });
       await sleep(500);
 
-      // ቀጣዩን ያልተጠናቀቀ ትምህርት፣ ፈተና ወይም Feedback መፈለግ
-      const nextTarget = await page.evaluate((visitedArr) => {
+      // ቀጣዩን ያልተጠናቀቀ ትምህርት ወይም ፈተና መፈለግ
+      let nextTarget = await page.evaluate((visitedArr) => {
         const vSet = new Set(visitedArr);
         const acts = document.querySelectorAll('li.activity:not(.dimmed)');
         for (const act of acts) {
@@ -153,31 +158,56 @@ async function processStudent(browser, student) {
           if (link && !done && !restricted && !link.href.includes('customcert')) {
             const cleanUrl = link.href.split('#')[0];
             if (!vSet.has(cleanUrl) || cleanUrl.includes('/mod/quiz/') || cleanUrl.includes('/mod/feedback/')) {
-              return { href: cleanUrl, title: act.innerText.split('\n')[0].trim() };
+              return { href: cleanUrl, title: act.innerText.split('\n')[0].trim(), forceRetake: false };
             }
           }
         }
         return null;
       }, Array.from(visited));
 
-     if (!nextTarget) {
-        const lockReason = await page.evaluate(() => {
-          const certAct = Array.from(document.querySelectorAll('li.activity')).find(a => a.innerHTML.includes('customcert'));
-          const info = certAct ? certAct.querySelector('.availabilityinfo, .isrestricted') : null;
-          if (info) return info.innerText.replace(/\s+/g, ' ').trim();
-          const uncompleted = Array.from(document.querySelectorAll('li.activity')).filter(a => {
-            const t = a.innerText.toLowerCase();
-            return !t.includes('done') && !a.innerHTML.includes('customcert');
-          }).map(a => a.innerText.split('\n')[0].trim());
-          return uncompleted.length > 0 ? 'ያልተጠናቀቁ: ' + uncompleted.join(', ') : 'ምክንያቱ አልታወቀም';
-        });
+      // ሁሉም Done ብለው ሰርተፍኬቱ በፈተና ነጥብ ምክንያት ከቆለፈ፣ ያንን ፈተና ድጋሚ እንዲወስድ መምረጥ!
+      if (!nextTarget && certCheck.reason.toLowerCase().includes('score in')) {
+        const targetQuizName = certCheck.reason.split(/score in/i)[1]?.trim().toLowerCase() || 'final assessment';
+        nextTarget = await page.evaluate((qName) => {
+          const acts = document.querySelectorAll('li.activity:not(.dimmed)');
+          for (const act of acts) {
+            const link = act.querySelector("a.aalink[href*='/mod/quiz/'], a[href*='/mod/quiz/']");
+            if (link && act.innerText.toLowerCase().includes(qName)) {
+              return { href: link.href.split('#')[0], title: act.innerText.split('\n')[0].trim(), forceRetake: true };
+            }
+          }
+          // ካልተገኘ የመጨረሻውን Quiz መውሰድ
+          const quizzes = Array.from(document.querySelectorAll("li.activity:not(.dimmed) a[href*='/mod/quiz/']"));
+          if (quizzes.length > 0) {
+            const last = quizzes[quizzes.length - 1];
+            return { href: last.href.split('#')[0], title: last.innerText.trim(), forceRetake: true };
+          }
+          return null;
+        }, targetQuizName);
+      }
+
+      if (!nextTarget) {
         await updateStudent(student.id, {
           status: 'failed',
-          log_message: `⚠️ ሰርተፍኬት ቆልፏል: ${lockReason.slice(0, 140)}`
+          log_message: `⚠️ ሰርተፍኬት ቆልፏል: ${certCheck.reason.slice(0, 140) || 'ምክንያቱ አልታወቀም'}`
         });
         return;
       }
-      await updateStudent(student.id, { log_message: `በመስራት ላይ: ${nextTarget.title.slice(0, 40)}` });
+
+      const attemptCount = (quizAttempts[nextTarget.href] || 0);
+      if (nextTarget.forceRetake && attemptCount >= 5) {
+        await updateStudent(student.id, {
+          status: 'failed',
+          log_message: `⚠️ ${nextTarget.title} 5 ጊዜ ተሞክሮ ማለፊያ ነጥብ አልሞላም (${certCheck.reason.slice(0, 80)})`
+        });
+        return;
+      }
+
+      await updateStudent(student.id, {
+        log_message: nextTarget.forceRetake
+          ? `🔄 ነጥብ ለማሻሻል ድጋሚ በመፈተን ላይ (${attemptCount + 1}/5): ${nextTarget.title.slice(0, 30)}`
+          : `በመስራት ላይ: ${nextTarget.title.slice(0, 40)}`
+      });
       await page.goto(nextTarget.href, { waitUntil: 'domcontentloaded' });
 
       // 1. Feedback / Survey ከሆነ መሙላት
@@ -213,11 +243,7 @@ async function processStudent(browser, student) {
       }
 
       // 3. ፈተና ከሆነ (Quiz)
-      quizAttempts[nextTarget.href] = (quizAttempts[nextTarget.href] || 0) + 1;
-      if (quizAttempts[nextTarget.href] > 4) {
-        visited.add(nextTarget.href);
-        continue;
-      }
+      quizAttempts[nextTarget.href] = attemptCount + 1;
 
       const quizState = await page.evaluate(() => {
         const txt = document.body.innerText.toLowerCase();
@@ -227,7 +253,7 @@ async function processStudent(browser, student) {
         return { failed, passed, finished };
       });
 
-      if (quizState.finished && quizState.passed) {
+      if (!nextTarget.forceRetake && quizState.finished && quizState.passed) {
         visited.add(nextTarget.href);
         continue;
       }
@@ -259,8 +285,9 @@ async function processStudent(browser, student) {
         const formText = await page.innerText('#responseform').catch(() => '');
         if (!formText) break;
 
-        const prompt = 'You are an expert Digital Literacy instructor. Solve each Moodle question accurately. Return a JSON array of strings containing the exact answer option text (without "a." or "b."), in order:\n' + formText;
-        const answers = await askGemini(prompt);
+        // Final Assessment ወይም forceRetake ከሆነ ይበልጥ ትክክለኛውን gemini-2.5-flash መጠቀም
+        const prompt = 'You are an expert Digital Literacy instructor. Carefully analyze each Moodle question and select the 100% accurate answer(s). Return ONLY a JSON array of strings containing the exact answer option text (without "a." or "b."), in order:\n' + formText;
+        const answers = await askGemini(prompt, nextTarget.forceRetake || nextTarget.title.toLowerCase().includes('final'));
 
         await page.evaluate((ansList) => {
           const clean = (s) => String(s).replace(/^[a-z]\.\s*/i, '').replace(/\s+/g, ' ').trim().toLowerCase();
