@@ -1,13 +1,13 @@
 const { chromium } = require('playwright');
 const { createClient } = require('@supabase/supabase-js');
 
-const SUPABASE_URL = process.env.SUPABASE_URL;
-const SUPABASE_KEY = process.env.SUPABASE_KEY;
+const SUPABASE_URL = (process.env.SUPABASE_URL || 'https://yfrypxmighxwmwgudtes.supabase.co').trim();
+const SUPABASE_KEY = (process.env.SUPABASE_KEY || '').trim();
 // ብዙ API Keys በኮማ (,) ለይተህ ማስገባት ትችላለህ
 const GEMINI_KEYS = (process.env.GEMINI_API_KEYS || '').split(',').map(k => k.trim()).filter(Boolean);
 const CONCURRENCY = parseInt(process.env.CONCURRENCY || '5', 10); // በአንድ ጊዜ የሚሰራው ሰው ብዛት
 
-const supabase = createClient(SUPABASE_URL, SUPABASE_KEY);
+const supabase = createClient(SUPABASE_URL, SUPABASE_KEY, { auth: { persistSession: false } });
 let keyIndex = 0;
 
 function getNextGeminiKey() {
