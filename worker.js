@@ -1,7 +1,7 @@
 const { chromium } = require('playwright');
 const { createClient } = require('@supabase/supabase-js');
 
-const SUPABASE_URL = (process.env.SUPABASE_URL || 'https://yfrypxmighxwmwgudtes.supabase.co').trim();
+const SUPABASE_URL = 'https://yfrypxmighxwmwgudtes.supabase.co';
 const SUPABASE_KEY = (process.env.SUPABASE_KEY || '').trim();
 // ብዙ API Keys በኮማ (,) ለይተህ ማስገባት ትችላለህ
 const GEMINI_KEYS = (process.env.GEMINI_API_KEYS || '').split(',').map(k => k.trim()).filter(Boolean);
