@@ -172,34 +172,33 @@ async function processStudent(browser, student) {
         return null;
       }, Array.from(visited)).catch(() => null);
 
-      // ሁሉም Done ብለው ሰርተፍኬቱ በፈተና ነጥብ ምክንያት ከቆለፈ፣ የተዘጉ ክፍሎችን ከፍቶ Final Assessment መፈለግ!
+// ሁሉም Done ብለው ሰርተፍኬቱ በፈተና ነጥብ ምክንያት ከቆለፈ፣ ሁሉንም ሊንኮችና የተዘጉ ክፍሎችን ፈትሾ Final Assessment መፈለግ!
       if (!nextTarget && (certCheck.reason.toLowerCase().includes('score') || certCheck.reason.toLowerCase().includes('final'))) {
         await page.evaluate(() => {
           document.querySelectorAll('.collapse:not(.show)').forEach(el => el.classList.add('show'));
         }).catch(() => {});
         await sleep(500);
 
-        nextTarget = await page.evaluate(() => {
-          const allLinks = Array.from(document.querySelectorAll('a'));
-          const byName = allLinks.find(a => a.innerText.toLowerCase().includes('final assessment') && a.href.includes('digitalamhara.et'));
+        const searchResult = await page.evaluate(() => {
+          const allLinks = Array.from(document.querySelectorAll('a')).filter(a => a.href && a.href.includes('digitalamhara.et/dl/'));
+          const byName = allLinks.find(a => a.innerText.toLowerCase().includes('final assessment') || a.innerText.toLowerCase().includes('final exam'));
           if (byName) {
-            return {
-              href: byName.href.split('#')[0],
-              title: byName.innerText.replace(/\s+/g, ' ').trim(),
-              forceRetake: true
-            };
+            return { found: { href: byName.href.split('#')[0], title: byName.innerText.replace(/\s+/g, ' ').trim(), forceRetake: true } };
           }
           const allQuizzes = allLinks.filter(a => a.href.includes('/mod/quiz/'));
-          const finalQuiz = allQuizzes[allQuizzes.length - 1];
-          if (finalQuiz) {
-            return {
-              href: finalQuiz.href.split('#')[0],
-              title: finalQuiz.innerText.replace(/\s+/g, ' ').trim() || 'Final Assessment',
-              forceRetake: true
-            };
+          if (allQuizzes.length > 0) {
+            const last = allQuizzes[allQuizzes.length - 1];
+            return { found: { href: last.href.split('#')[0], title: last.innerText.replace(/\s+/g, ' ').trim() || 'Final Assessment', forceRetake: true } };
           }
-          return null;
-        }).catch(() => null);
+          const sample = allLinks.filter(a => a.href.includes('/mod/') || a.href.includes('section=')).map(a => a.innerText.trim()).filter(Boolean).slice(-6).join(' | ');
+          return { found: null, debug: sample };
+        }).catch(() => ({ found: null, debug: 'eval error' }));
+
+        if (searchResult && searchResult.found) {
+          nextTarget = searchResult.found;
+        } else if (searchResult && searchResult.debug) {
+          certCheck.reason += ` [Links: ${searchResult.debug}]`;
+        }
       }
 
       if (!nextTarget) {
