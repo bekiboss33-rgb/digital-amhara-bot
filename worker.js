@@ -47,9 +47,14 @@ async function updateStudent(id, updates) {
 }
 
 async function askGemini(promptText, useProModel = false) {
-  const model = useProModel ? 'gemini-2.5-flash' : 'gemini-2.5-flash-lite';
+  const models = useProModel
+    ? ['gemini-3.5-flash', 'gemini-3.5-flash-lite']
+    : ['gemini-3.5-flash-lite', 'gemini-3.5-flash'];
+
+  let lastErr = null;
   for (let attempt = 1; attempt <= 10; attempt++) {
     const apiKey = getNextGeminiKey();
+    const model = models[(attempt - 1) % models.length];
     try {
       const res = await fetch(
         `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
@@ -69,13 +74,14 @@ async function askGemini(promptText, useProModel = false) {
       if (!match) throw new Error('Incomplete JSON');
       return JSON.parse(match[0]);
     } catch (err) {
+      lastErr = err;
       if (attempt < 10) {
         await sleep(3000);
         continue;
       }
-      throw err;
     }
   }
+  throw lastErr;
 }
 
 async function processStudent(browser, student) {
@@ -137,7 +143,7 @@ async function processStudent(browser, student) {
         return;
       }
 
-      // "Mark as done" ቁልፎችን መጫን (Navigation ቢፈጠርም ስህተት እንዳያወጣ በcatch ተጠብቋል)
+      // "Mark as done" ቁልፎችን መጫን
       await page.evaluate(async () => {
         const btns = document.querySelectorAll("button[data-action='toggle-manual-completion']");
         for (const b of btns) {
@@ -166,11 +172,25 @@ async function processStudent(browser, student) {
         return null;
       }, Array.from(visited)).catch(() => null);
 
-      // ሁሉም Done ብለው ሰርተፍኬቱ በፈተና ነጥብ ምክንያት ከቆለፈ፣ የመጨረሻውን Quiz ድጋሚ እንዲወስድ መምረጥ!
+      // ሁሉም Done ብለው ሰርተፍኬቱ በፈተና ነጥብ ምክንያት ከቆለፈ፣ የተዘጉ ክፍሎችን ከፍቶ Final Assessment መፈለግ!
       if (!nextTarget && (certCheck.reason.toLowerCase().includes('score') || certCheck.reason.toLowerCase().includes('final'))) {
+        await page.evaluate(() => {
+          document.querySelectorAll('.collapse:not(.show)').forEach(el => el.classList.add('show'));
+        }).catch(() => {});
+        await sleep(500);
+
         nextTarget = await page.evaluate(() => {
-          const allQuizzes = Array.from(document.querySelectorAll("a[href*='/mod/quiz/view.php']"));
-          const finalQuiz = allQuizzes.find(a => a.innerText.toLowerCase().includes('final')) || allQuizzes[allQuizzes.length - 1];
+          const allLinks = Array.from(document.querySelectorAll('a'));
+          const byName = allLinks.find(a => a.innerText.toLowerCase().includes('final assessment') && a.href.includes('digitalamhara.et'));
+          if (byName) {
+            return {
+              href: byName.href.split('#')[0],
+              title: byName.innerText.replace(/\s+/g, ' ').trim(),
+              forceRetake: true
+            };
+          }
+          const allQuizzes = allLinks.filter(a => a.href.includes('/mod/quiz/'));
+          const finalQuiz = allQuizzes[allQuizzes.length - 1];
           if (finalQuiz) {
             return {
               href: finalQuiz.href.split('#')[0],
@@ -283,7 +303,7 @@ async function processStudent(browser, student) {
         const formText = await page.innerText('#responseform').catch(() => '');
         if (!formText) break;
 
-        const prompt = 'You are an expert Digital Literacy instructor. Carefully analyze each Moodle question and select the 100% accurate answer(s). Return ONLY a JSON array of strings containing the exact answer option text (without "a." or "b."), in order:\n' + formText;
+        const prompt = 'You are an expert Digital Literacy instructor. Carefully analyze each Moodle question and select the accurate answer(s). Return ONLY a JSON array of strings containing the exact answer option text (without "a." or "b."), in order:\n' + formText;
         const answers = await askGemini(prompt, nextTarget.forceRetake || nextTarget.title.toLowerCase().includes('final'));
 
         await page.evaluate((ansList) => {
