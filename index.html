@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="am">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Digital Amhara Cloud Bot Dashboard</title>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <style>
+    body { font-family: system-ui, sans-serif; background: #0f172a; color: #f8fafc; margin: 0; padding: 20px; }
+    .container { max-width: 900px; margin: auto; }
+    .card { background: #1e293b; padding: 20px; border-radius: 12px; margin-bottom: 20px; box-shadow: 0 4px 12px rgba(0,0,0,0.3); }
+    h1 { margin-top: 0; color: #38bdf8; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
+    input, select, button { padding: 10px 12px; border-radius: 8px; border: 1px solid #334155; background: #0f172a; color: white; font-size: 14px; }
+    button { background: #2563eb; border: none; font-weight: bold; cursor: pointer; }
+    button:hover { background: #1d4ed8; }
+    table { width: 100%; border-collapse: collapse; margin-top: 10px; }
+    th, td { text-align: left; padding: 10px; border-bottom: 1px solid #334155; font-size: 14px; }
+    .badge { padding: 4px 8px; border-radius: 6px; font-size: 12px; font-weight: bold; }
+    .pending { background: #ca8a04; }
+    .running { background: #2563eb; }
+    .completed { background: #16a34a; }
+    .failed { background: #dc2626; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="card">
+      <h1>🤖 Digital Amhara Cloud Automation</h1>
+      <form id="addForm" class="grid">
+        <input type="text" id="fullName" placeholder="ሙሉ ስም (አማራጭ)" />
+        <input type="text" id="username" placeholder="Username" required />
+        <input type="text" id="password" placeholder="Password" required />
+        <select id="courseId">
+          <option value="2">Course 1: Basic Digital Literacy</option>
+          <option value="3">Course 2: Intermediate Digital Literacy</option>
+          <option value="4">Course 3: Advanced Digital Literacy</option>
+        </select>
+        <button type="submit">+ ተማሪ ጨምር</button>
+      </form>
+    </div>
+
+    <div class="card">
+      <h3>የተማሪዎች ዝርዝር እና ሁኔታ (Auto-Refresh)</h3>
+      <table>
+        <thead>
+          <tr>
+            <th>ስም / Username</th>
+            <th>ኮርስ</th>
+            <th>ሁኔታ</th>
+            <th>መልዕክት</th>
+            <th>ድርጊት</th>
+          </tr>
+        </thead>
+        <tbody id="studentList"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <script>
+    const SUPABASE_URL = 'https://yfrypxmighxwmwgudtes.supabase.co';
+    const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_jDN-Yg7WjkmRCAT01mGWyQ_TdqhK1vL';
+    const db = supabase.createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY);
+
+    document.getElementById('addForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      await db.from('students').insert([{
+        full_name: document.getElementById('fullName').value,
+        username: document.getElementById('username').value.trim(),
+        password: document.getElementById('password').value.trim(),
+        course_id: document.getElementById('courseId').value
+      }]);
+      e.target.reset();
+      loadStudents();
+    });
+
+    async function retryStudent(id) {
+      await db.from('students').update({ status: 'pending', log_message: 'እንደገና ተጀምሯል...' }).eq('id', id);
+      loadStudents();
+    }
+
+    async function deleteStudent(id) {
+      await db.from('students').delete().eq('id', id);
+      loadStudents();
+    }
+
+    async function loadStudents() {
+      const { data } = await db.from('students').select('*').order('created_at', { ascending: false });
+      const tbody = document.getElementById('studentList');
+      tbody.innerHTML = (data || []).map(s => `
+        <tr>
+          <td><strong>${s.full_name || s.username}</strong><br><small style="color:#94a3b8">${s.username}</small></td>
+          <td>Course ${s.course_id === '2' ? '1 (Basic)' : s.course_id === '3' ? '2 (Inter)' : '3 (Adv)'}</td>
+          <td><span class="badge ${s.status}">${s.status.toUpperCase()}</span></td>
+          <td>${s.log_message || ''}</td>
+          <td>
+            <button onclick="retryStudent('${s.id}')" style="padding:4px 8px;font-size:12px;">ድገም</button>
+            <button onclick="deleteStudent('${s.id}')" style="padding:4px 8px;font-size:12px;background:#dc2626;">አጥፋ</button>
+          </td>
+        </tr>
+      `).join('');
+    }
+
+    loadStudents();
+    setInterval(loadStudents, 5000);
+  </script>
+</body>
+</html>
