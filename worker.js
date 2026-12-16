@@ -172,25 +172,27 @@ async function processStudent(browser, student) {
         return null;
       }, Array.from(visited)).catch(() => null);
 
-// ሁሉም Done ብለው ሰርተፍኬቱ በፈተና ነጥብ ምክንያት ከቆለፈ፣ በsection ሊንኮች (Module 3 ወዘተ) ውስጥ ገብቶ Final Assessment መፈለግ!
+// ሁሉም Done ብለው ሰርተፍኬቱ በፈተና ነጥብ ምክንያት ከቆለፈ፣ ሁሉንም Section (1..5) ፈትሾ "Final" ፈተናን ብቻ መፈለግ!
       if (!nextTarget && (certCheck.reason.toLowerCase().includes('score') || certCheck.reason.toLowerCase().includes('final'))) {
-        const sectionLinks = await page.evaluate(() => {
-          return Array.from(document.querySelectorAll("a[href*='section=']"))
-            .map(a => a.href.split('#')[0])
-            .filter((v, i, arr) => arr.indexOf(v) === i);
-        }).catch(() => []);
+        const baseCourse = courseUrl.split('&')[0];
+        const urlsToCheck = [
+          `${baseCourse}&section=3`,
+          `${baseCourse}&section=4`,
+          `${baseCourse}&section=5`,
+          `${baseCourse}&section=2`,
+          `${baseCourse}&section=1`
+        ];
 
-        // የመጨረሻዎቹን ክፍሎች (Module 3, 2, ...) መፈተሽ
-        for (const sUrl of sectionLinks.reverse()) {
+        for (const sUrl of urlsToCheck) {
           await page.goto(sUrl, { waitUntil: 'domcontentloaded' }).catch(() => {});
-          await sleep(500);
+          await sleep(400);
           const foundInSection = await page.evaluate(() => {
             const links = Array.from(document.querySelectorAll("a[href*='/mod/quiz/']"));
-            const finalQuiz = links.find(a => a.innerText.toLowerCase().includes('final')) || links[links.length - 1];
+            const finalQuiz = links.find(a => a.innerText.toLowerCase().includes('final'));
             if (finalQuiz) {
               return {
                 href: finalQuiz.href.split('#')[0],
-                title: finalQuiz.innerText.replace(/\s+/g, ' ').trim() || 'Final Assessment',
+                title: finalQuiz.innerText.replace(/\s+/g, ' ').trim(),
                 forceRetake: true
               };
             }
