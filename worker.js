@@ -160,14 +160,23 @@ async function processStudent(browser, student) {
         return null;
       }, Array.from(visited));
 
-      if (!nextTarget) {
+     if (!nextTarget) {
+        const lockReason = await page.evaluate(() => {
+          const certAct = Array.from(document.querySelectorAll('li.activity')).find(a => a.innerHTML.includes('customcert'));
+          const info = certAct ? certAct.querySelector('.availabilityinfo, .isrestricted') : null;
+          if (info) return info.innerText.replace(/\s+/g, ' ').trim();
+          const uncompleted = Array.from(document.querySelectorAll('li.activity')).filter(a => {
+            const t = a.innerText.toLowerCase();
+            return !t.includes('done') && !a.innerHTML.includes('customcert');
+          }).map(a => a.innerText.split('\n')[0].trim());
+          return uncompleted.length > 0 ? 'ያልተጠናቀቁ: ' + uncompleted.join(', ') : 'ምክንያቱ አልታወቀም';
+        });
         await updateStudent(student.id, {
           status: 'failed',
-          log_message: '⚠️ ክፍት ትምህርቶች አልቀዋል፤ ነገር ግን ሰርተፍኬቱ ገና አልተከፈተም (ፈተና ወይም ግምገማ ይፈትሹ)።'
+          log_message: `⚠️ ሰርተፍኬት ቆልፏል: ${lockReason.slice(0, 140)}`
         });
         return;
       }
-
       await updateStudent(student.id, { log_message: `በመስራት ላይ: ${nextTarget.title.slice(0, 40)}` });
       await page.goto(nextTarget.href, { waitUntil: 'domcontentloaded' });
 
