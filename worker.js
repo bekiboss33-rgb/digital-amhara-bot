@@ -172,37 +172,14 @@ async function processStudent(browser, student) {
         return null;
       }, Array.from(visited)).catch(() => null);
 
-// ሁሉም Done ብለው ሰርተፍኬቱ በፈተና ነጥብ ምክንያት ከቆለፈ፣ ሁሉንም Section (1..5) ፈትሾ "Final" ፈተናን ብቻ መፈለግ!
+// ሁሉም Done ብለው ሰርተፍኬቱ በፈተና ነጥብ ምክንያት ከቆለፈ፣ በቀጥታ የCourse 1 Final Assessment (id=2093) ውስጥ መግባት!
       if (!nextTarget && (certCheck.reason.toLowerCase().includes('score') || certCheck.reason.toLowerCase().includes('final'))) {
-        const baseCourse = courseUrl.split('&')[0];
-        const urlsToCheck = [
-          `${baseCourse}&section=3`,
-          `${baseCourse}&section=4`,
-          `${baseCourse}&section=5`,
-          `${baseCourse}&section=2`,
-          `${baseCourse}&section=1`
-        ];
-
-        for (const sUrl of urlsToCheck) {
-          await page.goto(sUrl, { waitUntil: 'domcontentloaded' }).catch(() => {});
-          await sleep(400);
-          const foundInSection = await page.evaluate(() => {
-            const links = Array.from(document.querySelectorAll("a[href*='/mod/quiz/']"));
-            const finalQuiz = links.find(a => a.innerText.toLowerCase().includes('final'));
-            if (finalQuiz) {
-              return {
-                href: finalQuiz.href.split('#')[0],
-                title: finalQuiz.innerText.replace(/\s+/g, ' ').trim(),
-                forceRetake: true
-              };
-            }
-            return null;
-          }).catch(() => null);
-
-          if (foundInSection) {
-            nextTarget = foundInSection;
-            break;
-          }
+        if (String(student.course_id || '2') === '2') {
+          nextTarget = {
+            href: 'https://digitalamhara.et/dl/mod/quiz/view.php?id=2093',
+            title: 'Final Assessment',
+            forceRetake: true
+          };
         }
       }
 
