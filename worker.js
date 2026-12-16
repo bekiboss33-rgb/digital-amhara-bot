@@ -1,15 +1,11 @@
 const { chromium } = require('playwright');
-const { createClient } = require('@supabase/supabase-js');
 
 const SUPABASE_URL = 'https://yfrypxmighxwmwgudtes.supabase.co';
-const SUPABASE_KEY = (process.env.SUPABASE_KEY || '').trim();
-// ብዙ API Keys በኮማ (,) ለይተህ ማስገባት ትችላለህ
+const SUPABASE_KEY = (process.env.SUPABASE_KEY || 'sb_publishable_jDN-Yg7WjkmRCAT01mGWyQ_TdqhK1vL').trim();
 const GEMINI_KEYS = (process.env.GEMINI_API_KEYS || '').split(',').map(k => k.trim()).filter(Boolean);
-const CONCURRENCY = parseInt(process.env.CONCURRENCY || '5', 10); // በአንድ ጊዜ የሚሰራው ሰው ብዛት
+const CONCURRENCY = parseInt(process.env.CONCURRENCY || '8', 10);
 
-const supabase = createClient(SUPABASE_URL, SUPABASE_KEY, { auth: { persistSession: false } });
 let keyIndex = 0;
-
 function getNextGeminiKey() {
   if (GEMINI_KEYS.length === 0) throw new Error('ምንም GEMINI_API_KEYS አልገባም!');
   const key = GEMINI_KEYS[keyIndex % GEMINI_KEYS.length];
@@ -18,7 +14,38 @@ function getNextGeminiKey() {
 }
 
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
-const cleanText = (s) => String(s).replace(/^[a-z]\.\s*/i, '').replace(/\s+/g, ' ').trim().toLowerCase();
+
+// ቀጥታ የSupabase REST API መገናኛ (ያለ createClient / Realtime ስህተት)
+async function getPendingStudents(limit) {
+  const res = await fetch(
+    `${SUPABASE_URL}/rest/v1/students?status=eq.pending&select=*&limit=${limit}`,
+    {
+      headers: {
+        apikey: SUPABASE_KEY,
+        Authorization: `Bearer ${SUPABASE_KEY}`,
+        'Content-Type': 'application/json'
+      }
+    }
+  );
+  if (!res.ok) {
+    const errTxt = await res.text();
+    throw new Error(`Supabase Fetch Error (${res.status}): ${errTxt}`);
+  }
+  return await res.json();
+}
+
+async function updateStudent(id, updates) {
+  await fetch(`${SUPABASE_URL}/rest/v1/students?id=eq.${id}`, {
+    method: 'PATCH',
+    headers: {
+      apikey: SUPABASE_KEY,
+      Authorization: `Bearer ${SUPABASE_KEY}`,
+      'Content-Type': 'application/json',
+      Prefer: 'return=minimal'
+    },
+    body: JSON.stringify(updates)
+  }).catch(() => {});
+}
 
 async function askGemini(promptText) {
   for (let attempt = 1; attempt <= 10; attempt++) {
@@ -51,13 +78,8 @@ async function askGemini(promptText) {
   }
 }
 
-async function updateStudent(id, updates) {
-  await supabase.from('students').update(updates).eq('id', id);
-}
-
 async function processStudent(browser, student) {
   const context = await browser.newContext();
-  // ፍጥነት ለመጨመር ምስሎችን፣ ፎንቶችን እና ሚዲያዎችን ማገድ
   await context.route('**/*.{png,jpg,jpeg,gif,svg,webp,woff,woff2,mp4,mp3}', route => route.abort());
   const page = await context.newPage();
   page.setDefaultTimeout(45000);
@@ -87,7 +109,6 @@ async function processStudent(browser, student) {
       loops++;
       await page.goto(courseUrl, { waitUntil: 'domcontentloaded' });
 
-      // 500/502 ስህተት ካለ መጠበቅ
       const bodyText = await page.innerText('body');
       if (/500 Internal Server Error|502 Bad Gateway/i.test(bodyText)) {
         await updateStudent(student.id, { log_message: 'ሰርቨር ተጨናንቋል (500/502) — በመጠበቅ ላይ...' });
@@ -95,7 +116,6 @@ async function processStudent(browser, student) {
         continue;
       }
 
-      // ሰርተፍኬቱ ክፍት መሆኑን ማረጋገጥ
       const certStatus = await page.evaluate(() => {
         const certAct = Array.from(document.querySelectorAll('li.activity')).find(a => a.innerHTML.includes('customcert'));
         if (!certAct) return 'missing';
@@ -112,7 +132,6 @@ async function processStudent(browser, student) {
         break;
       }
 
-      // "Mark as done" ቁልፎችን መጫን
       await page.evaluate(async () => {
         const btns = document.querySelectorAll("button[data-action='toggle-manual-completion']");
         for (const b of btns) {
@@ -121,7 +140,6 @@ async function processStudent(browser, student) {
       });
       await sleep(500);
 
-      // ቀጣዩን ያልተጠናቀቀ ትምህርት ወይም ፈተና መፈለግ
       const nextTarget = await page.evaluate((visitedArr) => {
         const vSet = new Set(visitedArr);
         const acts = document.querySelectorAll('li.activity:not(.dimmed)');
@@ -148,7 +166,6 @@ async function processStudent(browser, student) {
       await updateStudent(student.id, { log_message: `በመስራት ላይ: ${nextTarget.title.slice(0, 40)}` });
       await page.goto(nextTarget.href, { waitUntil: 'domcontentloaded' });
 
-      // ትምህርት ከሆነ (Quiz ያልሆነ)
       if (!nextTarget.href.includes('/mod/quiz/')) {
         visited.add(nextTarget.href);
         await page.evaluate(() => {
@@ -159,7 +176,6 @@ async function processStudent(browser, student) {
         continue;
       }
 
-      // ፈተና ከሆነ (Quiz)
       const quizState = await page.evaluate(() => {
         const txt = document.body.innerText.toLowerCase();
         const failed = document.querySelector('.gradedattempt .cell.c3, .quizattemptsummary .fail, .text-danger') !== null || txt.includes('not passed');
@@ -173,7 +189,6 @@ async function processStudent(browser, student) {
         continue;
       }
 
-      // ፈተናውን መጀመር
       const started = await page.evaluate(() => {
         const btn = Array.from(document.querySelectorAll("button, input[type='submit']")).find(el => {
           const t = (el.innerText || el.value || '').toLowerCase();
@@ -197,7 +212,6 @@ async function processStudent(browser, student) {
       });
       await page.waitForLoadState('domcontentloaded');
 
-      // የፈተናውን ጥያቄዎች በየገጹ መመለስ
       while (page.url().includes('/mod/quiz/attempt.php')) {
         const formText = await page.innerText('#responseform').catch(() => '');
         if (!formText) break;
@@ -230,7 +244,6 @@ async function processStudent(browser, student) {
         ]);
       }
 
-      // ፈተናውን Submit ማድረግ
       if (page.url().includes('/mod/quiz/summary.php')) {
         await page.evaluate(() => {
           const btn = Array.from(document.querySelectorAll('button')).find(b => b.innerText.trim().includes('Submit all and finish'));
@@ -258,26 +271,21 @@ async function main() {
   const browser = await chromium.launch({ headless: true });
 
   while (true) {
-    const { data: pendingStudents, error } = await supabase
-      .from('students')
-      .select('*')
-      .eq('status', 'pending')
-      .limit(CONCURRENCY);
+    try {
+      const pendingStudents = await getPendingStudents(CONCURRENCY);
 
-    if (error) {
-      console.error('Supabase Error:', error.message);
+      if (!pendingStudents || pendingStudents.length === 0) {
+        console.log('በመጠባበቅ ላይ ያለ ተማሪ የለም። በ10 ሰከንድ ውስጥ ድጋሚ ይፈተሻል...');
+        await sleep(10000);
+        continue;
+      }
+
+      console.log(`${pendingStudents.length} ተማሪዎችን በአንድ ጊዜ በመስራት ላይ...`);
+      await Promise.all(pendingStudents.map(st => processStudent(browser, st)));
+    } catch (err) {
+      console.error('Loop Error:', err.message);
       await sleep(5000);
-      continue;
     }
-
-    if (!pendingStudents || pendingStudents.length === 0) {
-      console.log('በመጠባበቅ ላይ ያለ ተማሪ የለም። በ10 ሰከንድ ውስጥ ድጋሚ ይፈተሻል...');
-      await sleep(10000);
-      continue;
-    }
-
-    console.log(`${pendingStudents.length} ተማሪዎችን በአንድ ጊዜ በመስራት ላይ...`);
-    await Promise.all(pendingStudents.map(st => processStudent(browser, st)));
   }
 }
 
