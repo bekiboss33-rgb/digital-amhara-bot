@@ -213,7 +213,7 @@ async function processStudent(browser, student) {
           
            const restricted = act.querySelector('.availabilityinfo, .isrestricted') !== null || txt.includes('not available unless');
             const failedBadge = act.querySelector('.badge-danger, .text-danger') !== null || txt.includes('failed');
-            const done = !failedBadge && ((txt.includes('done') && !txt.includes('mark as done')) || act.querySelector('.badge-success, .btn-success'));
+          const done = !failedBadge && (act.querySelector('.badge-success, .btn-success, [data-region="completion-info"] .badge-success') !== null);
             const link = act.querySelector("a.aalink, a[href*='/mod/']");
             if (link && !done && !restricted && !link.href.includes('customcert')) {
               const cleanUrl = link.href.split('#')[0];
