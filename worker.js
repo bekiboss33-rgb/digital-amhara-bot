@@ -46,13 +46,41 @@ async function updateStudent(id, updates) {
   }).catch(() => {});
 }
 
+async function askGroqFallback(promptText) {
+  const groqKey = (process.env.GROQ_API_KEY || '').trim();
+  if (!groqKey) return null;
+
+  try {
+    const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${groqKey}`
+      },
+      body: JSON.stringify({
+        model: 'llama-3.3-70b-versatile',
+        messages: [{ role: 'user', content: promptText }],
+        temperature: 0.1
+      })
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    const rawText = data?.choices?.[0]?.message?.content || '';
+    const match = rawText.match(/\[.*\]/s);
+    if (!match) return null;
+    return JSON.parse(match[0]);
+  } catch {
+    return null;
+  }
+}
+
 async function askGemini(promptText, useProModel = false) {
   const models = useProModel
     ? ['gemini-3.5-flash', 'gemini-3.5-flash-lite']
     : ['gemini-3.5-flash-lite', 'gemini-3.5-flash'];
 
   let lastErr = null;
-  for (let attempt = 1; attempt <= 10; attempt++) {
+  for (let attempt = 1; attempt <= 6; attempt++) {
     const apiKey = getNextGeminiKey();
     const model = models[(attempt - 1) % models.length];
     try {
@@ -75,8 +103,13 @@ async function askGemini(promptText, useProModel = false) {
       return JSON.parse(match[0]);
     } catch (err) {
       lastErr = err;
-      if (attempt < 10) {
-        await sleep(3000);
+      // በ3ኛው ሙከራ ላይ ወዲያውኑ በGroq መጠባበቂያ እንዲሞክር
+      if (attempt === 3 || attempt === 6) {
+        const groqAns = await askGroqFallback(promptText);
+        if (groqAns) return groqAns;
+      }
+      if (attempt < 6) {
+        await sleep(2000);
         continue;
       }
     }
@@ -88,7 +121,7 @@ async function processStudent(browser, student) {
   const context = await browser.newContext();
   await context.route('**/*.{png,jpg,jpeg,gif,svg,webp,woff,woff2,mp4,mp3}', route => route.abort());
   const page = await context.newPage();
-  page.setDefaultTimeout(45000);
+ page.setDefaultTimeout(90000);
 
   const visited = new Set();
   const quizAttempts = {};
