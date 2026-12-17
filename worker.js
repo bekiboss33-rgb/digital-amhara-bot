@@ -204,7 +204,7 @@ async function processStudent(browser, student) {
         }).catch(() => {});
         await sleep(800);
 
-        // ቀጣዩን ያልተጠናቀቀ ትምህርት ወይም ፈተና መፈለግ
+        // ቀጣዩን ያልተጠናቀቀ ትምህርት ወይም ፈተና መፈለግ (Infinite Loop እንዳይገባ visited ብቻ ይፈተሻል)
         let nextTarget = await page.evaluate((visitedArr) => {
           const vSet = new Set(visitedArr);
           const acts = document.querySelectorAll('li.activity:not(.dimmed)');
@@ -216,7 +216,7 @@ async function processStudent(browser, student) {
             const link = act.querySelector("a.aalink, a[href*='/mod/']");
             if (link && !done && !restricted && !link.href.includes('customcert')) {
               const cleanUrl = link.href.split('#')[0];
-            if (!vSet.has(cleanUrl)) {
+              if (!vSet.has(cleanUrl)) {
                 return { href: cleanUrl, title: act.innerText.split('\n')[0].trim(), forceRetake: false };
               }
             }
@@ -241,14 +241,15 @@ async function processStudent(browser, student) {
         }
 
         const attemptCount = (quizAttempts[nextTarget.href] || 0);
-        if (nextTarget.forceRetake && attemptCount >= 5) {
-          failedCourses.push(`${courseLabel}: ${nextTarget.title} 5 ጊዜ ተሞክሮ አልሞላም`);
+        // ቶሎ ስህተቱን ለማየት Final Assessment ላይ 1 ጊዜ ብቻ ሞክሮ እንዲያቆም ተደርጓል
+        if (nextTarget.forceRetake && attemptCount >= 1) {
+          failedCourses.push(`${courseLabel}: ${nextTarget.title} 1 ጊዜ ተሞክሮ አልሞላም`);
           break;
         }
 
         await updateStudent(student.id, {
           log_message: nextTarget.forceRetake
-            ? `${courseLabel} 🔄 ነጥብ ለማሻሻል (${attemptCount + 1}/5): ${nextTarget.title.slice(0, 25)}`
+            ? `${courseLabel} 🔄 ነጥብ ለማሻሻል (${attemptCount + 1}/1): ${nextTarget.title.slice(0, 25)}`
             : `${courseLabel} - በመስራት ላይ: ${nextTarget.title.slice(0, 30)}`
         });
         await safeGoto(page, nextTarget.href);
@@ -288,10 +289,11 @@ async function processStudent(browser, student) {
 
         // 3. ፈተና (Quiz)
         quizAttempts[nextTarget.href] = attemptCount + 1;
-if (!nextTarget.forceRetake && quizAttempts[nextTarget.href] >= 2) {
+        if (!nextTarget.forceRetake && quizAttempts[nextTarget.href] >= 2) {
           visited.add(nextTarget.href);
           continue;
         }
+
         const quizState = await page.evaluate(() => {
           const txt = document.body.innerText.toLowerCase();
           const failed = document.querySelector('.gradedattempt .cell.c3, .quizattemptsummary .fail, .text-danger, .badge-danger') !== null || txt.includes('not passed') || txt.includes('fail');
