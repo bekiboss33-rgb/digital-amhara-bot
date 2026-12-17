@@ -226,8 +226,23 @@ async function processStudent(browser, student) {
         }, Array.from(visited)).catch(() => null);
 
         // ያልተጠናቀቁ ትምህርቶች እያሉ ወደተቆለፈ Final Assessment (id=2093) እንዳይዘል ተደርጓል
+       let debugInfo = await page.evaluate(() => {
+          const acts = document.querySelectorAll('li.activity');
+          let doneCount = 0, lockedCount = 0, noLinkCount = 0;
+          for (const act of acts) {
+            const txt = act.innerText.toLowerCase();
+            const link = act.querySelector("a.aalink, a[href*='/mod/']");
+            if (!link || link.href.includes('customcert')) { noLinkCount++; continue; }
+            const restricted = act.querySelector('.availabilityinfo, .isrestricted') !== null || txt.includes('not available unless');
+            const done = act.querySelector('.badge-success, .btn-success, [data-region="completion-info"] .badge-success') !== null;
+            if (restricted) lockedCount++;
+            if (done) doneCount++;
+          }
+          return `Total:${acts.length} | Locked:${lockedCount} | Done:${doneCount} | NoLink:${noLinkCount}`;
+        }).catch(() => 'debug_err');
+
         if (!nextTarget) {
-          failedCourses.push(`${courseLabel}: ${certCheck.reason.slice(0, 60) || 'ያልተጠናቀቁ/የተቆለፉ ትምህርቶች አሉ'}`);
+          failedCourses.push(`${courseLabel}: ${debugInfo} | ${certCheck.reason.slice(0, 40)}`);
           break;
         }
 
