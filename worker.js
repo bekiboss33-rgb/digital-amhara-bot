@@ -205,26 +205,25 @@ async function processStudent(browser, student) {
         await sleep(800);
 
         // ቀጣዩን ያልተጠናቀቀና ያልተቆለፈ ትምህርት ወይም ፈተና በቅደም ተከተል መፈለግ
-        let nextTarget = await page.evaluate((visitedArr) => {
+let nextTarget = await page.evaluate((visitedArr) => {
           const vSet = new Set(visitedArr);
-         const acts = document.querySelectorAll('li.activity');
-          for (const act of acts) {
-            const txt = act.innerText.toLowerCase();
-          
-           const restricted = act.querySelector('.availabilityinfo, .isrestricted') !== null || txt.includes('not available unless');
-            const failedBadge = act.querySelector('.badge-danger, .text-danger') !== null || txt.includes('failed');
-          const done = !failedBadge && (act.querySelector('.badge-success, .btn-success, [data-region="completion-info"] .badge-success') !== null);
-            const link = act.querySelector("a.aalink, a[href*='/mod/']");
-            if (link && !done && !restricted && !link.href.includes('customcert')) {
-              const cleanUrl = link.href.split('#')[0];
-              if (!vSet.has(cleanUrl)) {
-                return { href: cleanUrl, title: act.innerText.split('\n')[0].trim(), forceRetake: false };
-              }
+          // በዋናው ገጽም ሆነ በCourse Index (ጎን ሜኑ) ውስጥ ያሉትን ሁሉንም /mod/ ሊንኮች መሰብሰብ
+          const links = Array.from(document.querySelectorAll("a[href*='/mod/page/view.php'], a[href*='/mod/quiz/view.php'], a[href*='/mod/feedback/view.php'], a[href*='/mod/resource/view.php'], a[href*='/mod/url/view.php'], a[href*='/mod/lesson/view.php']"));
+          for (const link of links) {
+            const cleanUrl = link.href.split('#')[0];
+            if (cleanUrl.includes('customcert') || vSet.has(cleanUrl)) continue;
+
+            const container = link.closest('li.activity, .courseindex-item') || link.parentElement;
+            const txt = (container ? container.innerText : link.innerText).toLowerCase();
+            const restricted = (container && container.querySelector('.fa-lock, .icon-lock, .availabilityinfo, .isrestricted')) !== null || txt.includes('not available unless');
+            const done = container && container.querySelector('.badge-success, .btn-success, .completion_complete, .text-success') !== null;
+
+            if (!done && !restricted) {
+              return { href: cleanUrl, title: (link.innerText || 'Lesson').trim().split('\n')[0], forceRetake: false };
             }
           }
           return null;
         }, Array.from(visited)).catch(() => null);
-
         // ያልተጠናቀቁ ትምህርቶች እያሉ ወደተቆለፈ Final Assessment (id=2093) እንዳይዘል ተደርጓል
        let debugInfo = await page.evaluate(() => {
           const acts = document.querySelectorAll('li.activity');
