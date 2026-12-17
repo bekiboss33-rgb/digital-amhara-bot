@@ -204,13 +204,14 @@ async function processStudent(browser, student) {
         }).catch(() => {});
         await sleep(800);
 
-        // ቀጣዩን ያልተጠናቀቀ ትምህርት ወይም ፈተና መፈለግ (Infinite Loop እንዳይገባ visited ብቻ ይፈተሻል)
+        // ቀጣዩን ያልተጠናቀቀና ያልተቆለፈ ትምህርት ወይም ፈተና በቅደም ተከተል መፈለግ
         let nextTarget = await page.evaluate((visitedArr) => {
           const vSet = new Set(visitedArr);
           const acts = document.querySelectorAll('li.activity:not(.dimmed)');
           for (const act of acts) {
             const txt = act.innerText.toLowerCase();
-            const restricted = act.querySelector('.availabilityinfo, .isrestricted') || txt.includes('not available unless');
+            const isLockedIcon = act.querySelector('.fa-lock, .icon-lock, [title*="restricted"]') !== null;
+            const restricted = isLockedIcon || act.querySelector('.availabilityinfo, .isrestricted') !== null || txt.includes('not available unless');
             const failedBadge = act.querySelector('.badge-danger, .text-danger') !== null || txt.includes('failed');
             const done = !failedBadge && ((txt.includes('done') && !txt.includes('mark as done')) || act.querySelector('.badge-success, .btn-success'));
             const link = act.querySelector("a.aalink, a[href*='/mod/']");
@@ -224,24 +225,13 @@ async function processStudent(browser, student) {
           return null;
         }, Array.from(visited)).catch(() => null);
 
-        // ሁሉም Done ብለው ሰርተፍኬቱ በፈተና ነጥብ ምክንያት ከቆለፈ፣ በቀጥታ የCourse 1 Final Assessment (id=2093) ውስጥ መግባት
-        if (!nextTarget && (certCheck.reason.toLowerCase().includes('score') || certCheck.reason.toLowerCase().includes('final'))) {
-          if (cid === '2') {
-            nextTarget = {
-              href: 'https://digitalamhara.et/dl/mod/quiz/view.php?id=2093',
-              title: 'Final Assessment',
-              forceRetake: true
-            };
-          }
-        }
-
+        // ያልተጠናቀቁ ትምህርቶች እያሉ ወደተቆለፈ Final Assessment (id=2093) እንዳይዘል ተደርጓል
         if (!nextTarget) {
-          failedCourses.push(`${courseLabel}: ${certCheck.reason.slice(0, 60) || 'ሰርተፍኬት ቆልፏል'}`);
+          failedCourses.push(`${courseLabel}: ${certCheck.reason.slice(0, 60) || 'ያልተጠናቀቁ/የተቆለፉ ትምህርቶች አሉ'}`);
           break;
         }
 
         const attemptCount = (quizAttempts[nextTarget.href] || 0);
-        // ቶሎ ስህተቱን ለማየት Final Assessment ላይ 1 ጊዜ ብቻ ሞክሮ እንዲያቆም ተደርጓል
         if (nextTarget.forceRetake && attemptCount >= 1) {
           failedCourses.push(`${courseLabel}: ${nextTarget.title} 1 ጊዜ ተሞክሮ አልሞላም`);
           break;
