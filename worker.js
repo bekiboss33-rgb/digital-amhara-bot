@@ -15,7 +15,6 @@ function getNextGeminiKey() {
 
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
-// ሰርቨር ሲዘገይ ወዲያውኑ FAILED ከማለት እስከ 3 ጊዜ ራሱ እንዲደግም (Auto-Retry)
 async function safeGoto(page, url, retries = 3) {
   for (let i = 1; i <= retries; i++) {
     try {
@@ -23,7 +22,7 @@ async function safeGoto(page, url, retries = 3) {
       return;
     } catch (err) {
       if (i === retries) throw err;
-      await sleep(10000); // ሰርቨሩ እስኪቀል 10 ሰከንድ ይጠብቃል
+      await sleep(8000);
     }
   }
 }
@@ -39,10 +38,7 @@ async function getPendingStudents(limit) {
       }
     }
   );
-  if (!res.ok) {
-    const errTxt = await res.text();
-    throw new Error(`Supabase Fetch Error (${res.status}): ${errTxt}`);
-  }
+  if (!res.ok) throw new Error(`Supabase Fetch Error (${res.status})`);
   return await res.json();
 }
 
@@ -62,14 +58,10 @@ async function updateStudent(id, updates) {
 async function askGroqFallback(promptText) {
   const groqKey = (process.env.GROQ_API_KEY || '').trim();
   if (!groqKey) return null;
-
   try {
     const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${groqKey}`
-      },
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${groqKey}` },
       body: JSON.stringify({
         model: 'llama-3.3-70b-versatile',
         messages: [{ role: 'user', content: promptText }],
@@ -80,8 +72,7 @@ async function askGroqFallback(promptText) {
     const data = await res.json();
     const rawText = data?.choices?.[0]?.message?.content || '';
     const match = rawText.match(/\[.*\]/s);
-    if (!match) return null;
-    return JSON.parse(match[0]);
+    return match ? JSON.parse(match[0]) : null;
   } catch {
     return null;
   }
@@ -91,7 +82,6 @@ async function askGemini(promptText, useProModel = false) {
   const models = useProModel
     ? ['gemini-3.5-flash', 'gemini-3.5-flash-lite']
     : ['gemini-3.5-flash-lite', 'gemini-3.5-flash'];
-
   let lastErr = null;
   for (let attempt = 1; attempt <= 6; attempt++) {
     const apiKey = getNextGeminiKey();
@@ -120,10 +110,7 @@ async function askGemini(promptText, useProModel = false) {
         const groqAns = await askGroqFallback(promptText);
         if (groqAns) return groqAns;
       }
-      if (attempt < 6) {
-        await sleep(2000);
-        continue;
-      }
+      await sleep(2000);
     }
   }
   throw lastErr;
@@ -137,7 +124,6 @@ async function processStudent(browser, student) {
 
   try {
     await updateStudent(student.id, { status: 'running', log_message: 'ወደ Digital Amhara በመግባት ላይ...' });
-
     await safeGoto(page, 'https://digitalamhara.et/dl/login/index.php');
     await page.fill('#username', student.username);
     await page.fill('#password', student.password);
@@ -148,7 +134,6 @@ async function processStudent(browser, student) {
       throw new Error('Username ወይም Password ተሳስቷል!');
     }
 
-    // 3ቱንም ኮርስ ('all') ወይም የተመረጠውን አንድ ኮርስ መስራት
     const courseIds = String(student.course_id || 'all').toLowerCase() === 'all'
       ? ['2', '3', '4']
       : [String(student.course_id)];
@@ -156,256 +141,167 @@ async function processStudent(browser, student) {
     const failedCourses = [];
 
     for (const cid of courseIds) {
-      const courseUrl = `https://digitalamhara.et/dl/course/view.php?id=${cid}`;
       const courseLabel = cid === '2' ? 'Course 1' : cid === '3' ? 'Course 2' : 'Course 3';
       const visited = new Set();
-      const quizAttempts = {};
-      let courseDone = false;
+      let certUnlocked = false;
 
-      await updateStudent(student.id, { log_message: `▶️ ${courseLabel} ተከፍቷል፣ ስራ ተጀምሯል...` });
+      await updateStudent(student.id, { log_message: `▶️ ${courseLabel} በየክፍሉ (Sections) በመፈተሽ ላይ...` });
 
-      let loops = 0;
-      while (loops < 250) {
-        loops++;
-        await safeGoto(page, courseUrl);
-       // የጎን ሜኑው (Course Index) ዝግ ከሆነ እንዲከፈት ማድረግ
-        await page.evaluate(() => {
-          const drawerBtn = document.querySelector("[data-toggler='drawers'][data-action='toggle']");
-          if (drawerBtn && drawerBtn.getAttribute('aria-expanded') === 'false') drawerBtn.click();
-        }).catch(() => {});
-        await sleep(1500);
+      // 1. ሁሉንም ሴክሽኖች (section=0 እስከ 30) በመክፈት ሁሉንም ትምህርቶችና ፈተናዎች መሰብሰብና መስራት
+      for (let sec = 0; sec <= 30; sec++) {
+        const secUrl = `https://digitalamhara.et/dl/course/view.php?id=${cid}&section=${sec}`;
+        await safeGoto(page, secUrl);
+        await sleep(500);
 
-        const bodyText = await page.innerText('body').catch(() => '');
-        if (/500 Internal Server Error|502 Bad Gateway/i.test(bodyText)) {
-          await updateStudent(student.id, { log_message: `${courseLabel}: ሰርቨር ተጨናንቋል (500/502) — በመጠበቅ ላይ...` });
-          await sleep(8000);
-          continue;
-        }
-
-        // ሰርተፍኬቱ ክፍት መሆኑን እና የተቆለፈበትን ምክንያት ማረጋገጥ
-        const certCheck = await page.evaluate(() => {
+        // ሰርተፍኬቱ ክፍት መሆኑን ማረጋገጥ
+        const isCertOpen = await page.evaluate(() => {
           const certAct = Array.from(document.querySelectorAll('li.activity')).find(a => a.innerHTML.includes('customcert'));
-          if (!certAct) return { status: 'missing', reason: '' };
-          const info = certAct.querySelector('.availabilityinfo, .isrestricted');
-          const locked = info || certAct.innerText.toLowerCase().includes('not available unless');
-          return {
-            status: locked ? 'locked' : 'unlocked',
-            reason: info ? info.innerText.replace(/\s+/g, ' ').trim() : ''
-          };
-        }).catch(() => ({ status: 'locked', reason: '' }));
-
-        if (certCheck.status === 'unlocked') {
-          await updateStudent(student.id, { log_message: `✅ ${courseLabel} ተጠናቋል! ወደ ቀጣዩ በመሄድ ላይ...` });
-          courseDone = true;
-          break;
-        }
-
-        // "Mark as done" ቁልፎችን መጫን
-        await page.evaluate(async () => {
-          const btns = document.querySelectorAll("button[data-action='toggle-manual-completion']");
-          for (const b of btns) {
-            if (b.innerText.toLowerCase().includes('mark as done')) b.click();
-          }
-        }).catch(() => {});
-        await sleep(800);
-
-        // ቀጣዩን ያልተጠናቀቀና ያልተቆለፈ ትምህርት ወይም ፈተና በቅደም ተከተል መፈለግ
-let nextTarget = await page.evaluate((visitedArr) => {
-          const vSet = new Set(visitedArr);
-          // በዋናው ገጽም ሆነ በCourse Index (ጎን ሜኑ) ውስጥ ያሉትን ሁሉንም /mod/ ሊንኮች መሰብሰብ
-          const links = Array.from(document.querySelectorAll("a[href*='/mod/page/view.php'], a[href*='/mod/quiz/view.php'], a[href*='/mod/feedback/view.php'], a[href*='/mod/resource/view.php'], a[href*='/mod/url/view.php'], a[href*='/mod/lesson/view.php']"));
-          for (const link of links) {
-            const cleanUrl = link.href.split('#')[0];
-            if (cleanUrl.includes('customcert') || vSet.has(cleanUrl)) continue;
-
-            const container = link.closest('li.activity, .courseindex-item') || link.parentElement;
-            const txt = (container ? container.innerText : link.innerText).toLowerCase();
-            const restricted = (container && container.querySelector('.fa-lock, .icon-lock, .availabilityinfo, .isrestricted')) !== null || txt.includes('not available unless');
-            const done = container && container.querySelector('.badge-success, .btn-success, .completion_complete, .text-success') !== null;
-
-            if (!done && !restricted) {
-              return { href: cleanUrl, title: (link.innerText || 'Lesson').trim().split('\n')[0], forceRetake: false };
-            }
-          }
-          return null;
-        }, Array.from(visited)).catch(() => null);
-        // ያልተጠናቀቁ ትምህርቶች እያሉ ወደተቆለፈ Final Assessment (id=2093) እንዳይዘል ተደርጓል
-       let debugInfo = await page.evaluate(() => {
-          const acts = document.querySelectorAll('li.activity');
-          let doneCount = 0, lockedCount = 0, noLinkCount = 0;
-          for (const act of acts) {
-            const txt = act.innerText.toLowerCase();
-            const link = act.querySelector("a.aalink, a[href*='/mod/']");
-            if (!link || link.href.includes('customcert')) { noLinkCount++; continue; }
-            const restricted = act.querySelector('.availabilityinfo, .isrestricted') !== null || txt.includes('not available unless');
-            const done = act.querySelector('.badge-success, .btn-success, [data-region="completion-info"] .badge-success') !== null;
-            if (restricted) lockedCount++;
-            if (done) doneCount++;
-          }
-          return `Total:${acts.length} | Locked:${lockedCount} | Done:${doneCount} | NoLink:${noLinkCount}`;
-        }).catch(() => 'debug_err');
-
-        if (!nextTarget) {
-          failedCourses.push(`${courseLabel}: ${debugInfo} | ${certCheck.reason.slice(0, 40)}`);
-          break;
-        }
-
-        const attemptCount = (quizAttempts[nextTarget.href] || 0);
-        if (nextTarget.forceRetake && attemptCount >= 1) {
-          failedCourses.push(`${courseLabel}: ${nextTarget.title} 1 ጊዜ ተሞክሮ አልሞላም`);
-          break;
-        }
-
-        await updateStudent(student.id, {
-          log_message: nextTarget.forceRetake
-            ? `${courseLabel} 🔄 ነጥብ ለማሻሻል (${attemptCount + 1}/1): ${nextTarget.title.slice(0, 25)}`
-            : `${courseLabel} - በመስራት ላይ: ${nextTarget.title.slice(0, 30)}`
-        });
-        await safeGoto(page, nextTarget.href);
-        await sleep(600);
-
-        // 1. Feedback / Survey
-        if (nextTarget.href.includes('/mod/feedback/')) {
-          visited.add(nextTarget.href);
-          const answerLink = await page.$("a[href*='complete.php']").catch(() => null);
-          if (answerLink) {
-            await answerLink.click().catch(() => {});
-            await page.waitForLoadState('domcontentloaded').catch(() => {});
-            await page.evaluate(() => {
-              document.querySelectorAll("input[type='radio']").forEach((r, i) => { if (i % 5 === 0) r.click(); });
-              document.querySelectorAll('select').forEach(s => { if (s.options.length > 1) s.selectedIndex = 1; });
-              document.querySelectorAll('textarea, input[type="text"]').forEach(t => { if (!t.value) t.value = 'Good course'; });
-            }).catch(() => {});
-            const submitFb = await page.$("input[type='submit'][name='savevalues'], button[type='submit']").catch(() => null);
-            if (submitFb) {
-              await submitFb.click().catch(() => {});
-              await page.waitForLoadState('domcontentloaded').catch(() => {});
-            }
-          }
-          continue;
-        }
-
-        // 2. ተራ ትምህርት (Quiz ያልሆነ)
-        if (!nextTarget.href.includes('/mod/quiz/')) {
-          visited.add(nextTarget.href);
-          await page.evaluate(() => {
-            const btn = document.querySelector("button[data-action='toggle-manual-completion']");
-            if (btn && btn.innerText.toLowerCase().includes('mark as done')) btn.click();
-          }).catch(() => {});
-          await sleep(600);
-          continue;
-        }
-
-        // 3. ፈተና (Quiz)
-        quizAttempts[nextTarget.href] = attemptCount + 1;
-        if (!nextTarget.forceRetake && quizAttempts[nextTarget.href] >= 2) {
-          visited.add(nextTarget.href);
-          continue;
-        }
-
-        const quizState = await page.evaluate(() => {
-          const txt = document.body.innerText.toLowerCase();
-          const failed = document.querySelector('.gradedattempt .cell.c3, .quizattemptsummary .fail, .text-danger, .badge-danger') !== null || txt.includes('not passed') || txt.includes('fail');
-          const passed = !failed && (txt.includes('passed') || document.querySelector('.badge-success, .btn-success') !== null);
-          const finished = (txt.includes('finished') || txt.includes('re-attempt')) && !txt.includes('continue your attempt');
-          return { failed, passed, finished };
-        }).catch(() => ({ failed: false, passed: false, finished: false }));
-
-        if (!nextTarget.forceRetake && quizState.finished && quizState.passed) {
-          visited.add(nextTarget.href);
-          continue;
-        }
-
-        const started = await page.evaluate(() => {
-          const btn = Array.from(document.querySelectorAll("button, input[type='submit']")).find(el => {
-            const t = (el.innerText || el.value || '').toLowerCase();
-            return t.includes('attempt quiz') || t.includes('continue your attempt') || t.includes('re-attempt quiz');
-          });
-          if (btn) { btn.click(); return true; }
-          return false;
+          if (!certAct) return false;
+          const locked = certAct.querySelector('.availabilityinfo, .isrestricted') || certAct.innerText.toLowerCase().includes('not available unless');
+          return !locked;
         }).catch(() => false);
 
-        if (!started) {
-          visited.add(nextTarget.href);
-          continue;
+        if (isCertOpen) {
+          certUnlocked = true;
+          await updateStudent(student.id, { log_message: `✅ ${courseLabel} ሰርተፍኬት ተከፍቷል!` });
+          break;
         }
 
-        await sleep(1200);
+        // በዚህ section ውስጥ ያሉትን "Mark as done" ቁልፎች መጫን
         await page.evaluate(() => {
-          const modalBtn = Array.from(document.querySelectorAll("button, input[type='submit']")).find(el =>
-            (el.innerText || el.value || '').toLowerCase().includes('start attempt')
-          );
-          if (modalBtn) modalBtn.click();
+          document.querySelectorAll("button[data-action='toggle-manual-completion']").forEach(b => {
+            if (b.innerText.toLowerCase().includes('mark as done')) b.click();
+          });
         }).catch(() => {});
-        await page.waitForLoadState('domcontentloaded').catch(() => {});
-        await sleep(800);
 
-        while (page.url().includes('/mod/quiz/attempt.php')) {
-          const formText = await page.innerText('#responseform').catch(() => '');
-          if (!formText) break;
+        // በዚህ section ውስጥ ያሉትን ያልተጠናቀቁ ሊንኮች መሰብሰብ
+        const targets = await page.evaluate((vArr) => {
+          const vSet = new Set(vArr);
+          const list = [];
+          const links = document.querySelectorAll("a[href*='/mod/page/view.php'], a[href*='/mod/quiz/view.php'], a[href*='/mod/feedback/view.php'], a[href*='/mod/resource/view.php'], a[href*='/mod/url/view.php'], a[href*='/mod/lesson/view.php']");
+          for (const a of links) {
+            const cleanUrl = a.href.split('#')[0];
+            if (cleanUrl.includes('customcert') || vSet.has(cleanUrl)) continue;
+            const act = a.closest('li.activity');
+            if (!act) continue;
+            const txt = act.innerText.toLowerCase();
+            const restricted = act.querySelector('.availabilityinfo, .isrestricted') !== null || txt.includes('not available unless');
+            const done = act.querySelector('.badge-success, .btn-success') !== null;
+            if (!restricted && !done) {
+              list.push({ href: cleanUrl, title: (a.innerText || 'Lesson').trim().split('\n')[0] });
+            }
+          }
+          return list;
+        }, Array.from(visited)).catch(() => []);
 
-          const prompt = 'You are an expert Digital Literacy instructor. Carefully analyze each Moodle question and select the accurate answer(s). Return ONLY a JSON array of strings containing the exact answer option text (without "a." or "b."), in order:\n' + formText;
-          const answers = await askGemini(prompt, nextTarget.forceRetake || nextTarget.title.toLowerCase().includes('final'));
+        for (const t of targets) {
+          visited.add(t.href);
+          await updateStudent(student.id, { log_message: `${courseLabel} (S${sec}) - ${t.title.slice(0, 30)}` });
+          await safeGoto(page, t.href);
+          await sleep(500);
 
-          await page.evaluate((ansList) => {
-            const clean = (s) => String(s).replace(/^[a-z]\.\s*/i, '').replace(/\s+/g, ' ').trim().toLowerCase();
-            const questions = document.querySelectorAll('.que');
-            questions.forEach((q, idx) => {
-              const ans = ansList[idx];
-              if (!ans) return;
-              const targets = Array.isArray(ans) ? ans.map(clean) : [clean(ans)];
-              const rows = q.querySelectorAll('.answer .r0, .answer .r1, .answer > div');
-              rows.forEach(row => {
-                const rowTxt = clean(row.innerText);
-                if (rowTxt && targets.some(t => rowTxt === t || rowTxt.includes(t) || t.includes(rowTxt))) {
-                  const input = row.querySelector("input[type='radio'], input[type='checkbox']");
-                  if (input && !input.checked) input.click();
-                }
-              });
+          // Feedback
+          if (t.href.includes('/mod/feedback/')) {
+            const ansLink = await page.$("a[href*='complete.php']").catch(() => null);
+            if (ansLink) {
+              await ansLink.click().catch(() => {});
+              await page.waitForLoadState('domcontentloaded').catch(() => {});
+              await page.evaluate(() => {
+                document.querySelectorAll("input[type='radio']").forEach((r, i) => { if (i % 5 === 0) r.click(); });
+                document.querySelectorAll('select').forEach(s => { if (s.options.length > 1) s.selectedIndex = 1; });
+                document.querySelectorAll('textarea, input[type="text"]').forEach(x => { if (!x.value) x.value = 'Good course'; });
+              }).catch(() => {});
+              const sub = await page.$("input[type='submit'][name='savevalues'], button[type='submit']").catch(() => null);
+              if (sub) { await sub.click().catch(() => {}); await page.waitForLoadState('domcontentloaded').catch(() => {}); }
+            }
+            continue;
+          }
+
+          // ተራ ትምህርት
+          if (!t.href.includes('/mod/quiz/')) {
+            await page.evaluate(() => {
+              const btn = document.querySelector("button[data-action='toggle-manual-completion']");
+              if (btn && btn.innerText.toLowerCase().includes('mark as done')) btn.click();
+            }).catch(() => {});
+            await sleep(400);
+            continue;
+          }
+
+          // ፈተና (Quiz)
+          const started = await page.evaluate(() => {
+            const btn = Array.from(document.querySelectorAll("button, input[type='submit']")).find(el => {
+              const s = (el.innerText || el.value || '').toLowerCase();
+              return s.includes('attempt quiz') || s.includes('continue your attempt') || s.includes('re-attempt quiz');
             });
-          }, answers).catch(() => {});
+            if (btn) { btn.click(); return true; }
+            return false;
+          }).catch(() => false);
 
-          await sleep(500);
-          await Promise.all([
-            page.waitForNavigation({ waitUntil: 'domcontentloaded' }).catch(() => {}),
-            page.click("input[name='next'], button[name='next']").catch(() => {})
-          ]);
-          await sleep(500);
-        }
-
-        if (page.url().includes('/mod/quiz/summary.php')) {
-          await page.evaluate(() => {
-            const btn = Array.from(document.querySelectorAll('button')).find(b => b.innerText.trim().includes('Submit all and finish'));
-            if (btn) btn.click();
-          }).catch(() => {});
+          if (!started) continue;
           await sleep(1000);
-          await Promise.all([
-            page.waitForNavigation({ waitUntil: 'domcontentloaded' }).catch(() => {}),
-            page.evaluate(() => {
-              const modals = Array.from(document.querySelectorAll('.modal button, [role="dialog"] button')).filter(b => b.innerText.trim().includes('Submit all and finish'));
-              if (modals.length > 0) modals[modals.length - 1].click();
-            }).catch(() => {})
-          ]);
-          await sleep(800);
+          await page.evaluate(() => {
+            const m = Array.from(document.querySelectorAll("button, input[type='submit']")).find(el =>
+              (el.innerText || el.value || '').toLowerCase().includes('start attempt')
+            );
+            if (m) m.click();
+          }).catch(() => {});
+          await page.waitForLoadState('domcontentloaded').catch(() => {});
+          await sleep(700);
+
+          while (page.url().includes('/mod/quiz/attempt.php')) {
+            const formText = await page.innerText('#responseform').catch(() => '');
+            if (!formText) break;
+            const prompt = 'You are an expert Digital Literacy instructor. Return ONLY a JSON array of strings containing the exact answer option text (without "a." or "b."), in order:\n' + formText;
+            const answers = await askGemini(prompt, t.title.toLowerCase().includes('final'));
+            await page.evaluate((ansList) => {
+              const clean = (s) => String(s).replace(/^[a-z]\.\s*/i, '').replace(/\s+/g, ' ').trim().toLowerCase();
+              document.querySelectorAll('.que').forEach((q, idx) => {
+                const ans = ansList[idx];
+                if (!ans) return;
+                const ts = Array.isArray(ans) ? ans.map(clean) : [clean(ans)];
+                q.querySelectorAll('.answer .r0, .answer .r1, .answer > div').forEach(row => {
+                  const rt = clean(row.innerText);
+                  if (rt && ts.some(x => rt === x || rt.includes(x) || x.includes(rt))) {
+                    const inp = row.querySelector("input[type='radio'], input[type='checkbox']");
+                    if (inp && !inp.checked) inp.click();
+                  }
+                });
+              });
+            }, answers).catch(() => {});
+            await sleep(400);
+            await Promise.all([
+              page.waitForNavigation({ waitUntil: 'domcontentloaded' }).catch(() => {}),
+              page.click("input[name='next'], button[name='next']").catch(() => {})
+            ]);
+            await sleep(400);
+          }
+
+          if (page.url().includes('/mod/quiz/summary.php')) {
+            await page.evaluate(() => {
+              const b = Array.from(document.querySelectorAll('button')).find(x => x.innerText.trim().includes('Submit all and finish'));
+              if (b) b.click();
+            }).catch(() => {});
+            await sleep(800);
+            await Promise.all([
+              page.waitForNavigation({ waitUntil: 'domcontentloaded' }).catch(() => {}),
+              page.evaluate(() => {
+                const ms = Array.from(document.querySelectorAll('.modal button, [role="dialog"] button')).filter(x => x.innerText.trim().includes('Submit all and finish'));
+                if (ms.length > 0) ms[ms.length - 1].click();
+              }).catch(() => {})
+            ]);
+          }
         }
       }
 
-      if (!courseDone && !failedCourses.some(f => f.startsWith(courseLabel))) {
-        failedCourses.push(`${courseLabel}: ያልተጠናቀቀ`);
+      if (!certUnlocked) {
+        failedCourses.push(`${courseLabel}: ተፈትሿል (${visited.size} ትምህርቶች ተሰርተዋል)`);
       }
     }
 
     if (failedCourses.length === 0) {
-      await updateStudent(student.id, {
-        status: 'completed',
-        progress: '100%',
-        log_message: '🎉 ተጠናቋል! የተመረጡት ኮርሶች በሙሉ ሰርተፍኬታቸው ተከፍቷል።'
-      });
+      await updateStudent(student.id, { status: 'completed', progress: '100%', log_message: '🎉 ተጠናቋል! ሰርተፍኬቶች ተከፍተዋል።' });
     } else {
-      await updateStudent(student.id, {
-        status: 'failed',
-        log_message: `⚠️ ${failedCourses.join(' | ')}`
-      });
+      await updateStudent(student.id, { status: 'failed', log_message: `⚠️ ${failedCourses.join(' | ')}` });
     }
   } catch (err) {
     await updateStudent(student.id, { status: 'failed', log_message: `ስህተት: ${err.message}` });
@@ -417,18 +313,13 @@ let nextTarget = await page.evaluate((visitedArr) => {
 async function main() {
   console.log('🚀 Cloud Automation Worker ተጀምሯል...');
   const browser = await chromium.launch({ headless: true });
-
   while (true) {
     try {
       const pendingStudents = await getPendingStudents(CONCURRENCY);
-
       if (!pendingStudents || pendingStudents.length === 0) {
-        console.log('በመጠባበቅ ላይ ያለ ተማሪ የለም። በ10 ሰከንድ ውስጥ ድጋሚ ይፈተሻል...');
         await sleep(10000);
         continue;
       }
-
-      console.log(`${pendingStudents.length} ተማሪዎችን በአንድ ጊዜ በመስራት ላይ...`);
       await Promise.all(pendingStudents.map(st => processStudent(browser, st)));
     } catch (err) {
       console.error('Loop Error:', err.message);
