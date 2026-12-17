@@ -216,7 +216,7 @@ async function processStudent(browser, student) {
             const link = act.querySelector("a.aalink, a[href*='/mod/']");
             if (link && !done && !restricted && !link.href.includes('customcert')) {
               const cleanUrl = link.href.split('#')[0];
-              if (!vSet.has(cleanUrl) || cleanUrl.includes('/mod/quiz/') || cleanUrl.includes('/mod/feedback/')) {
+            if (!vSet.has(cleanUrl)) {
                 return { href: cleanUrl, title: act.innerText.split('\n')[0].trim(), forceRetake: false };
               }
             }
@@ -288,7 +288,10 @@ async function processStudent(browser, student) {
 
         // 3. ፈተና (Quiz)
         quizAttempts[nextTarget.href] = attemptCount + 1;
-
+if (!nextTarget.forceRetake && quizAttempts[nextTarget.href] >= 2) {
+          visited.add(nextTarget.href);
+          continue;
+        }
         const quizState = await page.evaluate(() => {
           const txt = document.body.innerText.toLowerCase();
           const failed = document.querySelector('.gradedattempt .cell.c3, .quizattemptsummary .fail, .text-danger, .badge-danger') !== null || txt.includes('not passed') || txt.includes('fail');
