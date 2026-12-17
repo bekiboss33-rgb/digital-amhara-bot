@@ -168,7 +168,12 @@ async function processStudent(browser, student) {
       while (loops < 250) {
         loops++;
         await safeGoto(page, courseUrl);
-        await sleep(800);
+       // የጎን ሜኑው (Course Index) ዝግ ከሆነ እንዲከፈት ማድረግ
+        await page.evaluate(() => {
+          const drawerBtn = document.querySelector("[data-toggler='drawers'][data-action='toggle']");
+          if (drawerBtn && drawerBtn.getAttribute('aria-expanded') === 'false') drawerBtn.click();
+        }).catch(() => {});
+        await sleep(1500);
 
         const bodyText = await page.innerText('body').catch(() => '');
         if (/500 Internal Server Error|502 Bad Gateway/i.test(bodyText)) {
