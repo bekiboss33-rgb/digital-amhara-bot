@@ -207,11 +207,11 @@ async function processStudent(browser, student) {
         // ቀጣዩን ያልተጠናቀቀና ያልተቆለፈ ትምህርት ወይም ፈተና በቅደም ተከተል መፈለግ
         let nextTarget = await page.evaluate((visitedArr) => {
           const vSet = new Set(visitedArr);
-          const acts = document.querySelectorAll('li.activity:not(.dimmed)');
+         const acts = document.querySelectorAll('li.activity');
           for (const act of acts) {
             const txt = act.innerText.toLowerCase();
-            const isLockedIcon = act.querySelector('.fa-lock, .icon-lock, [title*="restricted"]') !== null;
-            const restricted = isLockedIcon || act.querySelector('.availabilityinfo, .isrestricted') !== null || txt.includes('not available unless');
+          
+           const restricted = act.querySelector('.availabilityinfo, .isrestricted') !== null || txt.includes('not available unless');
             const failedBadge = act.querySelector('.badge-danger, .text-danger') !== null || txt.includes('failed');
             const done = !failedBadge && ((txt.includes('done') && !txt.includes('mark as done')) || act.querySelector('.badge-success, .btn-success'));
             const link = act.querySelector("a.aalink, a[href*='/mod/']");
