@@ -15,6 +15,19 @@ function getNextGeminiKey() {
 
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
+// ሰርቨር ሲዘገይ ወዲያውኑ FAILED ከማለት እስከ 3 ጊዜ ራሱ እንዲደግም (Auto-Retry)
+async function safeGoto(page, url, retries = 3) {
+  for (let i = 1; i <= retries; i++) {
+    try {
+      await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 90000 });
+      return;
+    } catch (err) {
+      if (i === retries) throw err;
+      await sleep(10000); // ሰርቨሩ እስኪቀል 10 ሰከንድ ይጠብቃል
+    }
+  }
+}
+
 async function getPendingStudents(limit) {
   const res = await fetch(
     `${SUPABASE_URL}/rest/v1/students?status=eq.pending&select=*&limit=${limit}`,
@@ -125,7 +138,7 @@ async function processStudent(browser, student) {
   try {
     await updateStudent(student.id, { status: 'running', log_message: 'ወደ Digital Amhara በመግባት ላይ...' });
 
-    await page.goto('https://digitalamhara.et/dl/login/index.php', { waitUntil: 'domcontentloaded' });
+    await safeGoto(page, 'https://digitalamhara.et/dl/login/index.php');
     await page.fill('#username', student.username);
     await page.fill('#password', student.password);
     await page.click('#loginbtn');
@@ -154,7 +167,7 @@ async function processStudent(browser, student) {
       let loops = 0;
       while (loops < 250) {
         loops++;
-        await page.goto(courseUrl, { waitUntil: 'domcontentloaded' });
+        await safeGoto(page, courseUrl);
         await sleep(800);
 
         const bodyText = await page.innerText('body').catch(() => '');
@@ -238,7 +251,7 @@ async function processStudent(browser, student) {
             ? `${courseLabel} 🔄 ነጥብ ለማሻሻል (${attemptCount + 1}/5): ${nextTarget.title.slice(0, 25)}`
             : `${courseLabel} - በመስራት ላይ: ${nextTarget.title.slice(0, 30)}`
         });
-        await page.goto(nextTarget.href, { waitUntil: 'domcontentloaded' });
+        await safeGoto(page, nextTarget.href);
         await sleep(600);
 
         // 1. Feedback / Survey
